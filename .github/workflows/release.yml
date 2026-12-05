@@ -19,6 +19,10 @@ jobs:
           python-version: "3.13"
       - run: python -m unittest discover -s tests
       - run: ./tools/package_skill.sh
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" dist/delegate-executors.skill --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Create or update the release
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/delegate-executors.skill --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}

@@ -21,5 +21,5 @@ Copy `config.example.json` to `<repo>/.delegate/config.json` or `~/.config/deleg
 
 ## Release
 1. Update `docs/log.md`.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. The `release` workflow runs tests, builds `dist/delegate-executors.skill` (`tools/package_skill.sh`) and attaches it to a GitHub release.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`, or create the release in the GitHub UI or API (`POST /repos/{owner}/{repo}/releases`), which creates the tag.
+3. The `release` workflow runs tests, builds `dist/delegate-executors.skill` (`tools/package_skill.sh`) and attaches it to the release (creating it if needed, replacing the asset if present).
