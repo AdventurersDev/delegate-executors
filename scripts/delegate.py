@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """delegate.py: run task cards on cheap executor CLIs (codex, agy), verify them
-independently, and goldfish-review the results. Stdlib only, Python 3.9+.
+independently, and goldfish-review the results. Stdlib only, Python 3.10+.
 
 Every command prints a compact summary meant for the orchestrating model.
 Full artifacts live in .delegate/ (auto-excluded from git).

@@ -66,7 +66,7 @@ Claude never re-explains the task on a retry. The feedback goes straight into th
 ## What you need
 
 - **Claude Code** (or another Claude setup that can run commands on your machine)
-- **Python 3.9+** and **git**
+- **Python 3.10+** and **git**
 - At least one of:
   - **Codex CLI**: `npm i -g @openai/codex`, then `codex login` (ChatGPT plan or API key)
   - **Antigravity CLI**: `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once to sign in
