@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ready", "guesses", "missing"],
+  "properties": {
+    "ready": { "type": "boolean" },
+    "guesses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["about", "assumption", "risk"],
+        "properties": {
+          "about": { "type": "string" },
+          "assumption": { "type": "string" },
+          "risk": { "type": "string", "enum": ["high", "low"] }
+        }
+      }
+    },
+    "missing": { "type": "array", "items": { "type": "string" } }
+  }
+}

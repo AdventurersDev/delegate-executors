@@ -1,0 +1,26 @@
+{
+  "default_executor": "codex",
+  "reviewer_for": { "codex": "agy", "agy": "codex" },
+  "timeout_min": 30,
+  "executors": {
+    "codex": {
+      "bin": "codex",
+      "ladder": ["gpt-6.1-terra", "gpt-6.1-sol"],
+      "effort": "medium",
+      "probe":  { "model": "gpt-6-luna", "effort": "medium" },
+      "review": { "model": "gpt-6-luna", "effort": "high" }
+    },
+    "agy": {
+      "bin": "agy",
+      "ladder": [null, "gemini-3.1-pro-high"],
+      "effort": null,
+      "probe":  { "model": null, "effort": null },
+      "review": { "model": null, "effort": null }
+    }
+  },
+  "sensitive": [
+    "**/auth/**", "**/*auth*.*", "**/migrations/**", "**/*.sql",
+    "**/billing/**", "**/payment*/**", ".env*", "**/.env*",
+    "**/*.tf", "**/Dockerfile", ".github/workflows/**", "**/secrets*"
+  ]
+}
