@@ -75,13 +75,30 @@ Both are recommended, so reviews can come from a different vendor than the build
 
 ## Install
 
-**Claude Code (personal skill):**
+**Claude Code: as a plugin (recommended)**
+
+In a Claude Code session:
+
+```
+/plugin marketplace add AdventurersDev/delegate-executors
+/plugin install delegate-executors@adventurersdev
+```
+
+On Claude Code 2.1.275 or later, one line does both:
+
+```
+/plugin install delegate-executors --marketplace AdventurersDev/delegate-executors
+```
+
+Updates arrive through `/plugin` when a new version is released. The plugin adds about 90 tokens to every session; the full instructions (~1.5k tokens) load only when the skill is used.
+
+**Claude Code: as a plain skill**
 
 ```bash
 git clone https://github.com/AdventurersDev/delegate-executors ~/.claude/skills/delegate-executors
 ```
 
-**For one project only:** clone into `<your-repo>/.claude/skills/delegate-executors` instead.
+For one project only, clone into `<your-repo>/.claude/skills/delegate-executors` instead.
 
 **Claude app (upload):** download `delegate-executors.skill` from the [Releases](https://github.com/AdventurersDev/delegate-executors/releases) page and add it as a skill. It still needs a machine with the CLIs installed, which Claude reaches through the desktop app.
 
@@ -166,6 +183,7 @@ Ask Claude to run `ledger`. It shows tokens spent per model, how often the first
 | Path | What it is |
 |---|---|
 | `SKILL.md` | The instructions Claude follows |
+| `.claude-plugin/` | Plugin and marketplace manifests for `/plugin install` |
 | `scripts/delegate.py` | The driver that runs the CLIs, checks and reviews (Python, no dependencies) |
 | `references/` | Task card template, model guide, CLI details, Elephant-Goldfish workflow |
 | `schemas/` | The answer formats the coding agents must return |

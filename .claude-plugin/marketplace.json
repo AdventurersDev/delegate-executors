@@ -1,0 +1,12 @@
+{
+  "name": "adventurersdev",
+  "description": "Plugins from AdventurersDev",
+  "owner": { "name": "AdventurersDev", "url": "https://github.com/AdventurersDev" },
+  "plugins": [
+    {
+      "name": "delegate-executors",
+      "source": "./",
+      "description": "Claude plans and reviews; Codex CLI and Antigravity CLI do the coding and fresh-eyes reviews."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "delegate-executors",
+  "displayName": "Delegate Executors",
+  "version": "1.0.0",
+  "description": "Claude plans and reviews; Codex CLI and Antigravity CLI do the coding and fresh-eyes reviews, so the heavy token use is billed outside Claude.",
+  "author": { "name": "AdventurersDev", "url": "https://github.com/AdventurersDev" },
+  "homepage": "https://github.com/AdventurersDev/delegate-executors",
+  "repository": "https://github.com/AdventurersDev/delegate-executors",
+  "license": "MIT",
+  "keywords": ["delegation", "codex", "antigravity", "gemini", "orchestration", "code-review", "elephant-goldfish", "token-savings"]
+}

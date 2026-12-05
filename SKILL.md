@@ -11,7 +11,7 @@ description: Claude plans and orchestrates; Codex CLI (GPT Terra/Luna) and Antig
 | **Hands** | `codex` (GPT-6.1 Terra) / `agy` (Gemini Flash) | Implements one card in a sandbox | Chooses scope |
 | **Goldfish** | Fresh `codex` (GPT-6 Luna) / `agy` run from the *other* vendor | Reviews a spec or diff with zero history | Sees the conversation |
 
-Driver: `D="python3 <this skill's dir>/scripts/delegate.py"`. Run it from inside the target repo. State lives in `.delegate/` (git-excluded automatically).
+Driver: `D="python3 ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.py"` (installed as a plain skill instead of a plugin: use this skill's base directory in place of `${CLAUDE_PLUGIN_ROOT}`). Run it from inside the target repo. State lives in `.delegate/` (git-excluded automatically).
 
 ## Why this pays
 

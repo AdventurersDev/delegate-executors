@@ -8,4 +8,5 @@ Entry point for AI agents working **on this repository** (not for agents using t
 - Keep `SKILL.md` short: it is loaded into Claude's context on every use. Move detail to `references/`, which is read on demand.
 - Command output is read by the orchestrating model: keep summaries short (≤ ~25 lines) and never print transcripts.
 - Executor schemas in `schemas/` must stay OpenAI strict-mode compatible: every property in `required`, `additionalProperties: false`.
-- Release: tag `vX.Y.Z` and push the tag; CI builds `dist/delegate-executors.skill` and attaches it to the GitHub release.
+- Plugin: `.claude-plugin/plugin.json` + `marketplace.json` (marketplace `adventurersdev`, plugin source `./`, single skill at the root). Run `claude plugin validate .` after changing them. SKILL.md finds the driver via `${CLAUDE_PLUGIN_ROOT}`.
+- Release: bump `version` in `.claude-plugin/plugin.json`, then tag `vX.Y.Z` and push the tag; CI builds `dist/delegate-executors.skill` and attaches it to the GitHub release.
