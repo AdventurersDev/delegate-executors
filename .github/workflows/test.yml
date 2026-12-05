@@ -14,7 +14,7 @@ jobs:
       - name: Checkout (sha256 repo; actions/checkout can't fetch it)
         run: |
           git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
-            clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" .
+            clone --depth 1 --branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" "https://github.com/$GITHUB_REPOSITORY" .
         env:
           TOKEN: ${{ github.token }}
       - uses: actions/setup-python@v5
