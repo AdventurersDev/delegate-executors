@@ -34,6 +34,7 @@ Problem, who it's for, what success looks like (observable).
 
 ## Constraints
 Non-negotiables: compatibility, performance budgets, security boundaries, data rules.
+One per bullet: each becomes an invariant that every card's goldfish checks.
 
 ## Design
 Components, data shapes/contracts (exact schemas, signatures), flows incl. failure paths.
@@ -54,7 +55,7 @@ Anything you couldn't settle. Must be empty before approval.
 2. `review --spec-only` ×2 vendors → resolve every blocker/major with the user → repeat until the verdict is `approve` or the only findings left are minor.
 3. Split `## Plan` into cards. `probe` each; answer high-risk guesses *in the spec* first, then copy them into the card.
 4. `run` cards with `spec: <path>` in their frontmatter (parallel where the plan allows: `--worktree -b`, then `wait`). Checks and a goldfish review against the spec run automatically.
-5. Per card: `retry` until clean, then `merge`.
+5. Per card: `retry` until clean, then `merge`. Keep the spec path and card order above the Status line in `.delegate/plan.md`, so a later session can pick up with `plan`.
 6. Final: one goldfish review of the merged result against the whole spec (`review --base <start-ref> --spec <spec>`).
 
 Rule from EGM worth keeping: **the elephant writes no implementation code.** If you find yourself writing code in a spec, it's a decision that belongs in `## Design` as a contract (signature, schema, example I/O), not an implementation.

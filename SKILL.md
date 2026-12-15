@@ -24,7 +24,7 @@ Executor and goldfish tokens are billed to OpenAI/Google, or covered by those su
 3. **Read summaries, not transcripts.** Each command prints ≤ ~25 lines. Logs in `.delegate/runs/<id>/` are for humans.
 4. **Acceptance is commands.** Every card ends with `## Checks`. The driver runs them itself after the executor. Trust exit codes over the executor's claims.
 5. **Read diffs by exception.** Open hunks only for failed checks, `blocker`/`major` findings, or files flagged `⚠ undeclared` or `⚠ sensitive`.
-6. **Put detail where checks can't reach.** A test that pins behaviour needs one line of intent. Spend words on what no command verifies: UX intent, security boundaries, migration semantics, API shape, "don't touch X".
+6. **Put detail where checks can't reach.** A test that pins behaviour needs one line of intent. Spend words on what no command verifies: UX intent, security boundaries, migration semantics, API shape, "don't touch X". Constraints from outside the repo (customer commitments, privacy/legal limits, decisions made elsewhere) go under `## Invariants`: the goldfish checks each one, even at tier S.
 7. **One card = one verifiable outcome.** Split anything over ~300 changed lines or two concerns.
 
 ## Plan size
@@ -48,7 +48,10 @@ $D wait                                    # blocks; reports each finished run o
 $D retry ID [--note "..."]                 # resumes the executor's own session with failures + findings
 $D merge ID                                # worktree runs: commit, merge, clean up
 $D review --spec SPEC --spec-only --reviewers codex,agy   # tier L design review
-$D ledger                                  # executor spend, first-try pass rate, Claude-side volume
+$D lessons                                 # context gaps that recur across cards
+$D lessons --done KEY --add "rule"         # write the rule to AGENTS.md, close the gap (--done alone = dismiss)
+$D plan                                    # per-card board; first call when resuming work in a repo with .delegate/
+$D ledger                                  # executor spend, first-try pass rate and why first tries failed
 ```
 
 ## Acting on a summary
@@ -58,6 +61,13 @@ $D ledger                                  # executor spend, first-try pass rate
 - `status: blocked` / `question:` → the card had a gap: answer it in the card, `run` again.
 - `⚠ undeclared` or `⚠ sensitive` → read those hunks yourself before accepting.
 - `deviation:` → accept, or retry with `--note`.
+- `⚠ recurring context gaps` → `lessons`, then record each lasting fact (below).
+
+## Memory across runs and sessions
+
+Executors keep no memory between runs; `AGENTS.md` is their memory. When you answer a `question:`, write a `--note`, or fill in a probe guess, ask whether the next card would need it too. If so, it belongs in `AGENTS.md`, not only the card. `lessons` finds the gaps that already hit several cards (from questions, deviations, probe guesses, notes and review findings). For each one: `lessons --done KEY --add "one imperative rule"`; the answer is usually in that card's `## Decisions`. `↻ back after a rule was recorded` means that rule is unclear: rewrite it. Commit `AGENTS.md` before worktree runs (they start from HEAD).
+
+Keep goal, order and open decisions above the Status line in `.delegate/plan.md`; the driver maintains the rest after every run.
 
 ## Escalation ladder
 
@@ -70,7 +80,7 @@ Default to `codex` (Terra) for code and test-driven fixes, and `agy` (Flash) for
 
 ## Skills and conventions for executors
 
-- Repo-wide rules (style, commands, structure) go in the repo's `AGENTS.md`: zero card tokens, and every run is told to follow it.
+- Repo-wide rules (style, commands, structure) go in the repo's `AGENTS.md`: zero card tokens. Every run, probe and goldfish gets it, plus `docs/index.md` if present (`knowledge_files` in config); reviewers flag rule violations.
 - Task-specific skills: `skills: [name, ...]` in the card. Executors read SKILL.md files from `<repo>/.agents/skills/`, shared by codex and agy. Details: `references/executors.md`.
 
 ## Safety

@@ -22,5 +22,7 @@
     "**/auth/**", "**/*auth*.*", "**/migrations/**", "**/*.sql",
     "**/billing/**", "**/payment*/**", ".env*", "**/.env*",
     "**/*.tf", "**/Dockerfile", ".github/workflows/**", "**/secrets*"
-  ]
+  ],
+  "knowledge_files": ["docs/index.md"],
+  "lessons": { "min_cards": 2, "similarity": 0.5 }
 }
