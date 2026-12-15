@@ -29,6 +29,10 @@ One or two sentences: the outcome and why. The "why" lets the executor pick sens
 ## Don't
 - Scope fences: files/modules not to touch, no new deps, keep public signature X unchanged.
 
+## Invariants
+- Facts that must still hold after the change and that neither the code nor the checks show:
+  customer commitments, privacy/legal limits, decisions made elsewhere. One per line.
+
 ## Decisions (answers to probe guesses)
 - Q: what if retries exhaust? → A: log at warn, mark row `failed`, don't throw.
 
@@ -45,6 +49,13 @@ grep -q "maxAttempts" src/webhook/send.ts
 - Each runs with `sh -c` in the run's working directory, timeout 10 min. Exit 0 = pass.
 - Prefer narrow, fast checks (one test file, typecheck, a `grep` for a required symbol) over the full suite. Add the full suite once, on the last card of a batch.
 - A check that can pass with a wrong implementation is a goldfish target. Say so in `## Context` if you know it's weak.
+
+### Invariants
+- Use `## Invariants` for what must stay true and lives outside the repo: "No personal data leaves the EU region", "Survey responses stay anonymous below 5 respondents", "Customer X's export format is contractual: keep column order".
+- The executor stops as `blocked` if it can't keep one. The goldfish gets them as a numbered list and checks each: a broken invariant is a blocker, one at risk without a proving test is major.
+- A card with invariants always gets a goldfish review, even at tier S.
+- With `spec:` set, the spec's `## Constraints` and `## Invariants` are added to the list.
+- An invariant that applies to every card is a repo rule: put it in `AGENTS.md` instead.
 
 ## Example — tier S
 
@@ -92,6 +103,9 @@ Clients retry on timeout and we double-charge. Same key + same body within 24h m
 ## Don't
 - No new dependencies. Don't touch `src/billing/**`.
 
+## Invariants
+- A key is never reused across merchants (agreed with the payments provider; not visible in code).
+
 ## Decisions
 - Missing header → behave exactly as today (no key = no idempotency).
 - Expiry: rows older than 24h are ignored on read; no cleanup job in this card.
@@ -108,4 +122,5 @@ npm run migrate:check
 - "Improve", "clean up", "make robust": no outcome. Name the observable change.
 - Checks that only run the whole suite: slow retries, vague failure tails.
 - Context that restates the code: the executor can read code. Write what the code doesn't say.
+- Context that restates `AGENTS.md` or the docs: executors get both. If a card keeps repeating the same fact, it's a rule (`lessons --done KEY --add`).
 - More than ~40 lines for tier S/M: the card is probably two cards.

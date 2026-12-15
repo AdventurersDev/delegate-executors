@@ -51,6 +51,8 @@ Both CLIs use the open agent-skills format (`SKILL.md` with `name` and `descript
 - **Share one set:** put project skills in `<repo>/.agents/skills/` and every executor finds them. To reuse Claude skills, symlink: `ln -s ../.claude/skills .agents/skills` (Codex follows symlinks).
 - **Ask for skills in a card:** `skills: [okf-docs, tdd]` in the frontmatter. The driver adds a `# SKILLS` section with each SKILL.md path (and `$name` mentions for codex). Missing skills are flagged `⚠ skills not found locally`.
 - **Repo conventions go in `AGENTS.md`**, not in cards. Codex loads it automatically, and the run prompt tells every executor to follow it. Stable rules cost zero card tokens there.
+- **Every prompt gets a `# REPOSITORY KNOWLEDGE` section** (run, probe, diff review and spec review) listing the rule files present (`AGENTS.md`, `CLAUDE.md`) and the knowledge indexes in `knowledge_files` (default `docs/index.md`). Probes treat what those answer as known, and reviewers flag violations of their rules. Only paths are passed, never contents, so the cost is a few lines of prompt. agy doesn't load `AGENTS.md` natively; this section is how it finds the rules.
+- **Only `CLAUDE.md`?** `ln -s CLAUDE.md AGENTS.md`, so Codex reads it natively too. `doctor` warns about this.
 - Don't install this skill (`delegate-executors`) into an executor's skill folder: executors must not delegate.
 
 ## Config (`config.example.json`)
@@ -61,3 +63,5 @@ Merged in order: built-in defaults → `~/.config/delegate/config.json` → `<re
 - `executors.<name>.probe` / `.review`: `{model, effort}` for the read-only roles. Default to the cheapest model; they only read and object.
 - `default_executor`; `reviewer_for` (which vendor reviews whose work); `timeout_min`; `check_timeout_s`; `inline_diff_max_chars`.
 - `sensitive`: globs always flagged for you to read (auth, migrations, billing, infra, env).
+- `knowledge_files`: repo paths every run, probe and review is pointed at when they exist (default `["docs/index.md"]`). Add your docs index or architecture overview here.
+- `lessons.min_cards` (default 2): how many different cards a gap must hit before it counts as recurring. `lessons.similarity` (default 0.5): two signals group together when they share at least 2 words and at least this fraction of the shorter one's words. The grouping is a word-overlap heuristic: it surfaces candidates, and you decide what becomes a rule.

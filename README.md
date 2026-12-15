@@ -150,8 +150,18 @@ When something keeps failing, Claude climbs a ladder: retry â†’ stronger model â
 
 ### Skills and house rules for the coding agents
 
-- **House rules** (code style, how to run tests, project structure) belong in your repo's `AGENTS.md`. Both agents follow it automatically, so Claude doesn't repeat them in every card.
+- **House rules** (code style, how to run tests, project structure) belong in your repo's `AGENTS.md`. Every builder, probe and reviewer is pointed at it, and at `docs/index.md` if you have one, so Claude doesn't repeat them in every card. Reviewers also flag changes that break those rules.
+- **Things the code can't show** (a customer commitment, a privacy limit, a decision made in a meeting) go in a card's `## Invariants` section. The reviewer checks each one explicitly, even on small cards.
 - **Skills**: Codex and Antigravity read the same skill format as Claude. Put shared skills in `<your-repo>/.agents/skills/` and a card can ask for them (`skills: [okf-docs]`). Details in [`references/executors.md`](references/executors.md).
+
+### It learns your repo as it goes
+
+The coding agents start every task with a blank memory. `AGENTS.md` is the only thing they carry from one task to the next, so the skill helps keep it up to date:
+
+- Every run records where the builder had to guess or ask: questions it got stuck on, assumptions it made, guesses a probe flagged, notes Claude added on a retry, and problems the reviewer found.
+- When the same kind of gap shows up on two or more different tasks, run summaries say so, and `lessons` lists them. One command turns a gap into a line in `AGENTS.md` (`lessons --done KEY --add "rule"`), so the next task starts with it.
+- If a gap comes back after a rule was written, `lessons` says so. That usually means the rule needs rewording.
+- `.delegate/plan.md` keeps the state of every card and your notes on the goal and order, so a new Claude session can pick up where the last one stopped (`plan`).
 
 ---
 
@@ -174,7 +184,7 @@ No, one is enough. With both, the builder and the reviewer come from different v
 Into a `.delegate/` folder in your project. Git ignores it automatically. You can delete it any time.
 
 **How do I see what it's costing?**
-Ask Claude to run `ledger`. It shows tokens spent per model, how often the first attempt passed, and how much Claude itself read and wrote.
+Ask Claude to run `ledger`. It shows tokens spent per model, how often the first attempt passed, why first attempts failed (missing context, failed checks, reviewer objections, errors), and how much Claude itself read and wrote. Many failures from missing context mean the cards or `AGENTS.md` need work; many failed checks mean a stronger model may pay off.
 
 ---
 

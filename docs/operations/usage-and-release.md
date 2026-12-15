@@ -4,7 +4,7 @@ title: Install, test, configure, release
 scope: product:delegate-executors
 specificity: specific
 credibility: verified
-generated: {at: 2026-12-05, by: agent}
+generated: {at: 2026-12-12, by: agent}
 sources: [README.md, .claude-plugin/plugin.json, .claude-plugin/marketplace.json, tools/package_skill.sh, .github/workflows/test.yml, .github/workflows/release.yml, config.example.json]
 links: [../system/architecture.md]
 ---
@@ -17,7 +17,7 @@ Plugin: `/plugin marketplace add AdventurersDev/delegate-executors`, then `/plug
 `python3 -m unittest discover -s tests -v`. Stubs in `tests/stubs/` emulate `codex exec --json` and `agy -p --output-format json`. Tests isolate `HOME` so user config doesn't leak in.
 
 ## Configure
-Copy `config.example.json` to `<repo>/.delegate/config.json` or `~/.config/delegate/config.json`; only set keys are overridden. Verify model slugs with `doctor --models` and the Codex model picker when vendors ship new models.
+Copy `config.example.json` to `<repo>/.delegate/config.json` or `~/.config/delegate/config.json`; only set keys are overridden. Verify model slugs with `doctor --models` and the Codex model picker when vendors ship new models. Point executors at your docs with `knowledge_files`, and tune recurring-gap detection with `lessons.min_cards` / `lessons.similarity`. `doctor` reports whether `AGENTS.md` and the knowledge files are found, and how many recurring gaps are still open.
 
 ## Release
 1. Bump `version` in `.claude-plugin/plugin.json` (it pins installed users until changed) and update `docs/log.md`.

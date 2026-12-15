@@ -13,7 +13,10 @@ Full artifacts live in .delegate/ (auto-excluded from git).
   review [--run ID | --base REF]  goldfish review of a diff, or --spec FILE --spec-only
   status | show ID [--log]        list runs / re-print one summary or its stderr tail
   merge ID                        commit a worktree run, merge its branch, clean up
-  ledger                          executor spend, first-try pass rate, Claude-side volume
+  ledger                          executor spend, first-try pass rate and failure causes
+  lessons [--all] [--done KEY... [--add RULE]]
+                                  context gaps that recur across cards; record one as an AGENTS.md rule
+  plan [--all]                    per-card board; rewrites the status part of .delegate/plan.md
 """
 import argparse
 import concurrent.futures as cf
@@ -63,6 +66,11 @@ DEFAULTS = {
         "**/payment*/**", ".env*", "**/.env*", "**/*.tf", "**/Dockerfile",
         ".github/workflows/**", "**/secrets*",
     ],
+    # Repo files every executor is pointed at (in addition to AGENTS.md / CLAUDE.md), if they exist.
+    "knowledge_files": ["docs/index.md"],
+    # A gap is "recurring" once similar signals show up on this many different cards.
+    # Two signals are similar when they share >= 2 words and >= `similarity` of the shorter one's words.
+    "lessons": {"min_cards": 2, "similarity": 0.5},
 }
 
 # ------------------------------------------------------------------ prompts
@@ -72,14 +80,15 @@ Rules:
 - Do exactly what the card says. No unrelated refactors, renames, formatting sweeps or new dependencies unless the card allows them.
 - If the card is ambiguous, pick the simplest reading consistent with the existing code and record it under "deviations".
 - If blocked (missing info, contradictory constraints, broken environment), stop and return status "blocked" with "questions". Never guess on security, data deletion, money or public API shape.
-- Follow the repository's AGENTS.md (and any instructions it points to) where it doesn't conflict with the card.
+- Follow the repository's AGENTS.md (and any instructions it points to) and the files under REPOSITORY KNOWLEDGE, where they don't conflict with the card. Read them before deciding anything the card leaves open.
+- Every line under "## Invariants" in the card must still hold when you finish. If you cannot keep one, stop with status "blocked" and say which.
 - Run the card's checks yourself before finishing and fix failures. Do not commit.
 - Final message: ONLY a JSON object matching the provided schema. "summary" under 80 words. List every file you changed, as repo-relative paths.
 """
 
 P_PROBE = """You are a probe. Do NOT implement anything and do NOT modify files.
-Read the task card below and inspect the repository as needed (read files, run read-only commands).
-List every decision you would have to GUESS to implement it: whatever the card and the code leave open.
+Read the task card below and inspect the repository as needed (read files, run read-only commands). Read AGENTS.md and the files under REPOSITORY KNOWLEDGE first: anything they answer is not a guess.
+List every decision you would have to GUESS to implement it: whatever the card, the repository rules and the code leave open.
 risk "high" = a wrong guess would likely fail acceptance, cause rework, or harm security, data, money or API shape. risk "low" = any reasonable choice works.
 "missing" = information you need but cannot find (absent files, unclear references).
 ready = true only if there are no high-risk guesses and nothing missing. Max 10 guesses, highest risk first.
@@ -88,15 +97,17 @@ Final message: ONLY JSON matching the schema.
 
 P_REVIEW = """You are a Goldfish reviewer: you have no history with this work, and that is the point. Judge only what is on the page and in the repository.
 You get the intended behaviour (SPEC and/or CARD) and the change (diff against BASE). You may read any file and run read-only commands. Do NOT modify files.
-Find: 1) behaviour that contradicts or misses the spec/card; 2) unstated assumptions the change relies on; 3) unhandled edge cases and error paths; 4) tests that pass without proving the claim; 5) security, data-loss or concurrency risks; 6) changes outside the card's scope.
+Read the repository's AGENTS.md (and what it points to) and the files under REPOSITORY KNOWLEDGE: their rules bind the change too.
+Find: 1) behaviour that contradicts or misses the spec/card; 2) unstated assumptions the change relies on; 3) unhandled edge cases and error paths; 4) tests that pass without proving the claim; 5) security, data-loss or concurrency risks; 6) changes outside the card's scope; 7) violations of rules in AGENTS.md or the repository knowledge; 8) any INVARIANT the change breaks or puts at risk.
+Check every listed INVARIANT explicitly and name it in the finding. A broken invariant is a blocker; one put at risk without a test that proves it still holds is major.
 No style, naming or formatting remarks. Max 8 findings, most severe first, each with a concrete location (path:line) and a concrete fix.
-severity: blocker = wrong or unsafe; major = likely bug or spec gap; minor = worth knowing.
+severity: blocker = wrong or unsafe; major = likely bug, spec gap or rule violation; minor = worth knowing.
 verdict: block if any blocker, changes if any major, else approve. Final message: ONLY JSON matching the schema.
 """
 
 P_SPEC = """You are a Goldfish reviewer of a DESIGN, before any code exists. You have no history with it, and that is the point.
-Read the spec below and inspect the repository as needed (read-only; do NOT modify files).
-Find: 1) ambiguity, where two competent engineers would build different things; 2) contradictions inside the spec or with existing code; 3) missing failure modes, edge cases, migration or rollback paths; 4) unstated assumptions about data, users, scale or external systems; 5) security, privacy and data-loss risks; 6) plan steps that cannot be verified or are too big for one change.
+Read the spec below and inspect the repository as needed (read-only; do NOT modify files). Read AGENTS.md and the files under REPOSITORY KNOWLEDGE too.
+Find: 1) ambiguity, where two competent engineers would build different things; 2) contradictions inside the spec, with existing code, or with AGENTS.md and the repository knowledge; 3) missing failure modes, edge cases, migration or rollback paths; 4) unstated assumptions about data, users, scale or external systems; 5) security, privacy and data-loss risks; 6) plan steps that cannot be verified or are too big for one change; 7) a Constraint or Invariant that no part of the design or plan keeps or verifies.
 No style or wording remarks. Max 8 findings, most severe first. location = spec heading or path:line.
 severity: blocker = would cause a wrong or unsafe build; major = likely rework; minor = worth knowing.
 verdict: block if any blocker, changes if any major, else approve. Final message: ONLY JSON matching the schema.
@@ -210,7 +221,50 @@ def parse_card(path):
         fence = re.search(r"```[^\n]*\n(.*?)```", m.group(1), re.S)
         lines = fence.group(1).splitlines() if fence else [l[2:] for l in m.group(1).splitlines() if l.startswith("$ ")]
         checks = [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
-    return {"path": str(path), "text": text, "meta": meta, "title": title, "checks": checks}
+    return {"path": str(path), "text": text, "meta": meta, "title": title, "checks": checks,
+            "invariants": section_items(body, "Invariants")}
+
+
+def section_items(body, *names):
+    """List items (or plain lines) under each `## <name>` heading, comments dropped."""
+    items = []
+    for n in names:
+        m = re.search(rf"^##\s+{n}\b[^\n]*$(.*?)(?=^##\s|\Z)", body, re.S | re.M | re.I)
+        if not m:
+            continue
+        text = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
+        start = len(items)
+        for l in text.splitlines():
+            s = l.strip()
+            if not s or s.startswith("```"):
+                continue
+            bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+(.*)", s)
+            if bullet:
+                items.append(bullet.group(1).strip())
+            elif len(items) > start and l[:1].isspace():
+                items[-1] += " " + s  # wrapped continuation of the previous item
+            else:
+                items.append(s)
+    return items
+
+
+def knowledge(cwd):
+    """Repo rule files and knowledge indexes present in the working tree (relative paths)."""
+    cwd = Path(cwd)
+    rules = [n for n in ("AGENTS.md", "CLAUDE.md") if (cwd / n).is_file()]
+    if "AGENTS.md" in rules and "CLAUDE.md" in rules and \
+            (cwd / "AGENTS.md").resolve() == (cwd / "CLAUDE.md").resolve():
+        rules = ["AGENTS.md"]  # symlinked: one file
+    return rules, [f for f in CFG.get("knowledge_files") or [] if (cwd / f).is_file()]
+
+
+def knowledge_block(cwd):
+    rules, idx = knowledge(cwd)
+    if not rules and not idx:
+        return ""
+    lines = [f"- {r}: repository rules" for r in rules]
+    lines += [f"- {f}: knowledge index; open the entries relevant to this task" for f in idx]
+    return "\n\n# REPOSITORY KNOWLEDGE (paths relative to the working directory)\n" + "\n".join(lines) + "\n"
 
 
 def card_skills(card):
@@ -496,6 +550,14 @@ def print_run(rec):
         print(f"review: {r['verdict']} by {', '.join(r['reviewers'])}" + (f"  (+{nminor} minor not shown)" if nminor else ""))
         for f in serious[:6]:
             print(f"  [{f['severity']}] {clip(f['location'], 50)}: {clip(f['issue'], 140)} → {clip(f['fix'], 100)}")
+    if rec["kind"] == "run" and (res.get("status") == "blocked" or res.get("questions")):
+        print("learn: if an answer holds beyond this card, put it in AGENTS.md (lessons --done KEY --add RULE), not only the card")
+    gaps = [] if _SHOWN.get("gaps") else recurring_gaps()
+    if gaps:
+        _SHOWN["gaps"] = True  # once per command, not once per run in a `wait` batch
+        again = sum(1 for g in gaps if g["again"])
+        print(f"⚠ {len(gaps)} recurring context gap{'s' if len(gaps) > 1 else ''} across cards"
+              + (f" ({again} back after being recorded)" if again else "") + ": run lessons")
     print(f"next: {rec.get('next', '')}")
 
 
@@ -511,11 +573,19 @@ def suggest_next(rec):
     if verdict in ("block", "changes"):
         return f"retry {rec['id']} (findings are passed on), or overrule in the card"
     steps = []
-    if (rec.get("tier") or "M").upper() in ("M", "L") and not verdict:
+    if needs_review(rec) and not verdict:
         steps.append(f"review --run {rec['id']}")
     if rec.get("branch"):
         steps.append(f"merge {rec['id']}")
     return " → ".join(steps) or "done"
+
+
+_SHOWN = {}
+
+
+def needs_review(rec):
+    """Tier M/L always get a goldfish; so does any card with invariants, whatever its tier."""
+    return (rec.get("tier") or "M").upper() in ("M", "L") or bool(rec.get("invariants"))
 
 
 def report(rid):
@@ -528,7 +598,7 @@ def report(rid):
 # ------------------------------------------------------------------ run / retry
 
 
-def cmd_run(args, retry_of=None, feedback=None):
+def cmd_run(args, retry_of=None, feedback=None, note=None):
     cards = args.card if isinstance(args.card, list) else [args.card]
     if len(cards) > 1:
         if not (args.background and args.worktree):
@@ -548,7 +618,8 @@ def cmd_run(args, retry_of=None, feedback=None):
            "model": model, "effort": effort,
            "timeout_min": int(args.timeout or meta.get("timeout_min") or CFG["timeout_min"]),
            "status": "queued", "created": time.time(), "cwd": str(ROOT), "base": None, "branch": None,
-           "parent": None, "session": None, "feedback": feedback, "auto_review": not args.no_review}
+           "parent": None, "session": None, "feedback": feedback, "note": note,
+           "invariants": len(card["invariants"]), "auto_review": not args.no_review}
     if retry_of:
         rec.update(cwd=retry_of["cwd"], base=retry_of["base"], branch=retry_of.get("branch"),
                    parent=retry_of["id"], tier=retry_of.get("tier", "M"), card_chars=0)
@@ -576,9 +647,11 @@ def cmd_run(args, retry_of=None, feedback=None):
     report(rid)
 
 
-def card_prompt(card, cwd, executor, feedback=None):
+def card_prompt(card, cwd, executor, feedback=None, previous=""):
     p = P_RUN + f"\nWorking directory: {cwd}\n\n# TASK CARD\n\n" + card["text"]
     p += skills_block(executor, card_skills(card), cwd)[0]
+    p += knowledge_block(cwd)
+    p += previous
     if feedback:
         p += ("\n\n# FEEDBACK ON A PREVIOUS ATTEMPT\nThe working tree already contains that attempt. "
               "Fix the issues below.\n\n" + feedback)
@@ -593,12 +666,16 @@ def execute(rid):
     before = changed_files(cwd, rec["base"])
     before_h = file_hashes(cwd, before)
     args = (rec["executor"], None, cwd, "result.schema.json", True, rec["model"], rec["effort"], rec["timeout_min"], d)
+    fresh = lambda: card_prompt(card, cwd, rec["executor"], rec.get("feedback"), previous_attempt(rec))
+    rec["resume"] = None
     if rec.get("session"):  # resume: the session already holds the card
         r = invoke(*args[:1], rec["feedback"], *args[2:], session=rec["session"])
-        if not r["ok"]:  # expired or failed resume: start fresh with card + feedback
-            r = invoke(*args[:1], card_prompt(card, cwd, rec["executor"], rec["feedback"]), *args[2:])
+        rec["resume"] = "ok"
+        if not r["ok"]:  # expired or failed resume: start fresh with card + previous attempt + feedback
+            r = invoke(*args[:1], fresh(), *args[2:])
+            rec["resume"] = "fallback"
     else:
-        r = invoke(*args[:1], card_prompt(card, cwd, rec["executor"], rec.get("feedback")), *args[2:])
+        r = invoke(*args[:1], fresh(), *args[2:])
     rec.update(result=r["parsed"], error=r["error"], session=r["session"], usage=r["usage"],
                duration_s=r["duration_s"], skills_missing=skills_block(rec["executor"], card_skills(card), cwd)[1])
     rec["checks"] = run_checks(card["checks"], cwd)
@@ -614,8 +691,7 @@ def execute(rid):
     save_rec(rec)
 
     res_ok = (r["parsed"] or {}).get("status") == "done"
-    if (rec["auto_review"] and res_ok and all(c["passed"] for c in rec["checks"]) and touched
-            and rec["tier"].upper() in ("M", "L")):
+    if rec["auto_review"] and res_ok and all(c["passed"] for c in rec["checks"]) and touched and needs_review(rec):
         spec = card["meta"].get("spec")
         ns = argparse.Namespace(run=rid, base=None, spec=spec if spec and Path(spec).exists() else None,
                                 card=None, spec_only=False, reviewers=None, model=None, effort=None)
@@ -624,6 +700,33 @@ def execute(rid):
     rec = load_rec(rid)
     rec["next"] = suggest_next(rec)
     save_rec(rec)
+    write_plan()
+
+
+def previous_attempt(rec):
+    """What the parent attempt reported, for a run that cannot resume its session."""
+    if not rec.get("parent"):
+        return ""
+    try:
+        prev = load_rec(rec["parent"])
+    except SystemExit:
+        return ""
+    res = prev.get("result") or {}
+    lines = [f"status: {res['status']}"] if res.get("status") else []
+    if res.get("summary"):
+        lines.append("summary: " + clip(res["summary"], 600))
+    lines += ["deviation: " + clip(x, 300) for x in (res.get("deviations") or [])[:8]]
+    lines += ["question: " + clip(x, 300) for x in (res.get("questions") or [])[:8]]
+    files = list(prev.get("files") or {})
+    if files:
+        lines.append("files it changed: " + ", ".join(files[:30]) + (f" (+{len(files) - 30} more)" if len(files) > 30 else ""))
+    if prev.get("error"):
+        lines.append("executor error: " + clip(prev["error"], 200))
+    if not lines:
+        return ""
+    who = f"{prev['executor']} {prev.get('model') or 'default'}"
+    return (f"\n\n# PREVIOUS ATTEMPT ({who}, run {prev['id']}; its session is not available, so this is what it reported)\n"
+            + "\n".join(lines) + "\n")
 
 
 def cmd_worker(args):
@@ -663,7 +766,7 @@ def cmd_retry(args):
                             model=args.model or (None if args.tier is not None or args.executor else prev["model"]),
                             effort=args.effort or prev.get("effort"), timeout=prev.get("timeout_min"),
                             worktree=False, background=args.background, no_review=args.no_review)
-    cmd_run(ns, retry_of=prev, feedback=build_feedback(prev, args.note))
+    cmd_run(ns, retry_of=prev, feedback=build_feedback(prev, args.note), note=args.note)
 
 
 # ------------------------------------------------------------------ probe / review
@@ -678,8 +781,8 @@ def cmd_probe(args):
     d = run_dir(rid)
     d.mkdir(parents=True)
     fp = tree_fingerprint(ROOT)
-    r = invoke(executor, P_PROBE + "\n# TASK CARD\n\n" + card["text"], ROOT, "probe.schema.json", False,
-               model, effort, CFG["timeout_min"], d)
+    r = invoke(executor, P_PROBE + "\n# TASK CARD\n\n" + card["text"] + knowledge_block(ROOT), ROOT,
+               "probe.schema.json", False, model, effort, CFG["timeout_min"], d)
     rec = {"id": rid, "kind": "probe", "card": card["path"], "title": card["title"], "card_chars": len(card["text"]),
            "executor": executor, "model": model, "effort": effort, "status": "done", "reported": True,
            "created": time.time(), "usage": r["usage"], "error": r["error"], "result": r["parsed"]}
@@ -709,7 +812,7 @@ def cmd_review(args):
     if args.spec_only:
         if not spec_text:
             raise SystemExit("--spec-only needs --spec FILE")
-        prompt, base = P_SPEC + "\n# SPEC\n\n" + spec_text, None
+        prompt, base = P_SPEC + "\n# SPEC\n\n" + spec_text + knowledge_block(cwd), None
     else:
         if not IS_GIT:
             raise SystemExit("diff review needs a git repo (or use --spec FILE --spec-only)")
@@ -720,11 +823,16 @@ def cmd_review(args):
             diff = f"(too large to inline: run `git diff {base}` yourself)\n" + git("diff", "--stat", base, cwd=cwd).stdout
         untracked = [p for p in git("ls-files", "--others", "--exclude-standard", cwd=cwd).stdout.splitlines()
                      if not p.startswith(".delegate/")]
+        invariants = section_items(spec_text, "Invariants", "Constraints") if spec_text else []
+        if card_path:
+            invariants += [i for i in parse_card(card_path)["invariants"] if i not in invariants]
         ctx = ("# SPEC\n\n" + spec_text + "\n\n" if spec_text else "") + \
               ("# CARD\n\n" + Path(card_path).read_text() + "\n\n" if card_path else "") + \
+              ("# INVARIANTS (check each one against the change)\n" +
+               "\n".join(f"{i}. {x}" for i, x in enumerate(invariants, 1)) + "\n\n" if invariants else "") + \
               f"# CHANGE (diff against {base})\n\n```diff\n{diff or '(no tracked changes)'}\n```\n" + \
               ("\nNew untracked files (read them): " + ", ".join(untracked) + "\n" if untracked else "")
-        prompt = P_REVIEW + "\n" + ctx
+        prompt = P_REVIEW + "\n" + ctx + knowledge_block(cwd)
     if args.reviewers:
         reviewers = [x.strip() for x in args.reviewers.split(",") if x.strip()]
     else:
@@ -778,6 +886,7 @@ def cmd_review(args):
         rec["review"] = {"id": rid, "verdict": verdict}
         rec["next"] = suggest_next(rec)
         save_rec(rec)
+        write_plan()
 
     what = "spec" if args.spec_only else (f"run {prev['id']}" if prev else f"diff vs {base[:12]}")
     print(f"review {rid}  {what}  goldfish: " + ", ".join(f"{n} {m or 'default'}" for n, m, _ in results))
@@ -858,7 +967,24 @@ def cmd_merge(args):
     git("branch", "-d", rec["branch"], cwd=ROOT)
     rec["merged"] = time.time()
     save_rec(rec)
+    write_plan()
     print(f"merged {rec['branch']} into {git('rev-parse', '--abbrev-ref', 'HEAD', cwd=ROOT).stdout.strip()}; worktree removed")
+
+
+def first_try_cause(rec):
+    """Why a first attempt did not pass on its own: tells context gaps apart from model weakness."""
+    res = rec.get("result") or {}
+    if rec.get("error") and not res:
+        return "executor error"
+    if res.get("status") == "blocked" or res.get("questions"):
+        return "blocked/asked (missing context)"
+    if any(not c["passed"] for c in rec.get("checks") or []):
+        return "checks failed"
+    if (rec.get("review") or {}).get("verdict") in ("block", "changes"):
+        return "review changes/block"
+    if res.get("status") == "partial":
+        return "partial"
+    return "ok"
 
 
 def cmd_ledger(args):
@@ -887,6 +1013,19 @@ def cmd_ledger(args):
     ri = sum((x.get("usage") or {}).get("input", 0) for x in reviews)
     ro = sum((x.get("usage") or {}).get("output", 0) for x in reviews)
     print(f"  reviews: {len(reviews)}  {ktok(ri)} in / {ktok(ro)} out")
+    firsts = [r for r in all_recs() if r["kind"] == "run" and not r.get("parent") and r["status"] == "done"]
+    if firsts:
+        causes = {}
+        for r in firsts:
+            c = first_try_cause(r)
+            causes[c] = causes.get(c, 0) + 1
+        order = ["ok", "blocked/asked (missing context)", "checks failed", "review changes/block", "executor error", "partial"]
+        print(f"first tries: {len(firsts)}   " + " | ".join(f"{k} {causes[k]}" for k in order if causes.get(k)))
+        guessed = sum(bool((r.get("result") or {}).get("deviations")) for r in firsts)
+        fallback = sum(r.get("resume") == "fallback" for r in all_recs() if r["kind"] == "run")
+        gaps = recurring_gaps()
+        print(f"  with silent guesses (deviations): {guessed}   resume fell back to a fresh session: {fallback}   "
+              f"recurring context gaps: {len(gaps)}" + (" (lessons)" if gaps else ""))
     print("claude side")
     cc = sum(cards.values())
     print(f"  cards written: {len(cards)}, {cc} chars ≈ {ktok(cc // 4)} output tokens")
@@ -896,6 +1035,299 @@ def cmd_ledger(args):
         tot = sum(e["chars"] for e in ev)
         print(f"  command output read: {len(ev)} calls, {tot} chars ≈ {ktok(tot // 4)} tokens "
               f"(avg {tot // max(len(ev), 1) // 4}/call)")
+
+
+# ------------------------------------------------------------------ lessons (learning loop)
+#
+# Every run already records where the card and the repo fell short: questions when blocked,
+# deviations (silent guesses), high-risk probe guesses, missing info, planner retry notes and
+# blocker/major review findings. A gap seen on one card belongs in that card. A gap that shows
+# up on several different cards is a repo-level fact that belongs in AGENTS.md.
+
+LESSONS_HEADING = "## Learned from delegated runs"
+_STOP = set("""a an and any are as at be been but by can could did do does done for from had has have if in into
+is it its may might must no not of on or our should so than that the their them then there these this those to
+too was we were when which while who will with would yet would assume assumed assuming use used using whether
+what how where card task file files code change changes""".split())
+
+
+def _words(text):
+    out = set()
+    for w in re.findall(r"[a-z0-9][a-z0-9_./-]*", str(text).lower()):
+        for part in {w, *re.split(r"[_./-]+", w)}:
+            if len(part) < 3 or part in _STOP:
+                continue
+            for suf in ("ing", "ed", "es", "s"):  # crude stemming: "tenants"/"tenant", "scoped"/"scope"
+                if len(part) > len(suf) + 3 and part.endswith(suf):
+                    part = part[: -len(suf)]
+                    break
+            out.add(part)
+    return out
+
+
+def _similar(a, b):
+    shared = len(a & b)
+    return shared >= 2 and shared / max(min(len(a), len(b)), 1) >= CFG["lessons"]["similarity"]
+
+
+def lessons_state():
+    p = STATE / "lessons.json"
+    return json.loads(p.read_text()) if p.exists() else {"done": {}}
+
+
+def gap_items():
+    """Every context-gap signal recorded under .delegate/, oldest first."""
+    items, recs = [], all_recs()
+    by_id = {r["id"]: r for r in recs}
+
+    def add(kind, text, src, card, t):
+        text = " ".join(str(text or "").split())
+        if text:
+            iid = hashlib.sha1(f"{src}|{kind}|{text}".encode()).hexdigest()[:8]
+            items.append({"id": iid, "kind": kind, "text": text, "card": card or "?", "src": src, "t": t,
+                          "words": _words(text)})
+
+    for r in recs:
+        res, card, t = r.get("result") or {}, r.get("title") or r.get("card"), r.get("created", 0)
+        if r["kind"] == "run":
+            for q in res.get("questions") or []:
+                add("question", q, r["id"], card, t)
+            for x in res.get("deviations") or []:
+                add("deviation", x, r["id"], card, t)
+            if r.get("note"):
+                add("note", r["note"], r["id"], card, t)
+        elif r["kind"] == "probe":
+            for g in res.get("guesses") or []:
+                if g.get("risk") == "high":
+                    add("guess", f"{g.get('about')}: {g.get('assumption')}", r["id"], card, t)
+            for m in res.get("missing") or []:
+                add("missing", m, r["id"], card, t)
+    rdir = STATE / "reviews"
+    for p in sorted(rdir.glob("*.json")) if rdir.exists() else []:
+        rv = json.loads(p.read_text())
+        run = by_id.get(rv.get("run") or "")
+        if not run:  # spec-only and ad-hoc reviews are about a design, not a card's missing context
+            continue
+        for f in rv.get("findings") or []:
+            if f.get("severity") in ("blocker", "major"):
+                add("finding", f"{f.get('issue')} ({f.get('location')})", rv["id"], run.get("title"), rv.get("created", 0))
+    return sorted(items, key=lambda i: i["t"])
+
+
+def gap_clusters(include_done=False):
+    """Group similar signals. Each cluster: key, items, cards, again (similar to a gap already recorded)."""
+    done = lessons_state()["done"]
+    items = gap_items()
+    open_items = [i for i in items if include_done or i["id"] not in done]
+    done_words = [_words(v.get("text", "")) for v in done.values()]
+    clusters = []
+    for it in open_items:
+        home = next((c for c in clusters if any(_similar(it["words"], o["words"]) for o in c["items"])), None)
+        if home:
+            home["items"].append(it)
+        else:
+            clusters.append({"key": it["id"], "items": [it]})
+    for c in clusters:
+        c["cards"] = list(dict.fromkeys(i["card"] for i in c["items"]))
+        c["again"] = any(_similar(i["words"], w) for i in c["items"] for w in done_words)
+    clusters.sort(key=lambda c: (-len(c["cards"]), -len(c["items"]), c["items"][0]["t"]))
+    return clusters
+
+
+def recurring_gaps():
+    try:
+        return [c for c in gap_clusters() if len(c["cards"]) >= CFG["lessons"]["min_cards"]]
+    except (OSError, ValueError):
+        return []
+
+
+def add_agents_rule(rule):
+    """Append one rule under LESSONS_HEADING in <root>/AGENTS.md. Returns False if already present."""
+    f = ROOT / "AGENTS.md"
+    text = f.read_text() if f.exists() else "# AGENTS.md\n"
+    line = "- " + " ".join(rule.split()).lstrip("- ")
+    if line in text.splitlines():
+        return False
+    if LESSONS_HEADING in text.splitlines():
+        i = text.index(LESSONS_HEADING) + len(LESSONS_HEADING)
+        nxt = re.search(r"^#{1,2}\s", text[i:], re.M)
+        end = i + nxt.start() if nxt else len(text)
+        text = text[:i] + text[i:end].rstrip("\n") + "\n" + line + "\n" + ("\n" + text[end:] if nxt else "")
+    else:
+        text = text.rstrip("\n") + "\n\n" + LESSONS_HEADING + "\n" + line + "\n"
+    f.write_text(text)
+    return True
+
+
+def cmd_lessons(args):
+    ensure_state()
+    if args.done:
+        clusters = gap_clusters()
+        st = lessons_state()
+        hit = [c for c in clusters if any(c["key"].startswith(k) for k in args.done)]
+        unknown = [k for k in args.done if not any(c["key"].startswith(k) for c in clusters)]
+        for c in hit:
+            for i in c["items"]:
+                st["done"][i["id"]] = {"text": i["text"], "key": c["key"], "at": round(time.time()),
+                                       "rule": args.add}
+        (STATE / "lessons.json").write_text(json.dumps(st, indent=2))
+        n = sum(len(c["items"]) for c in hit)
+        if hit:
+            print(f"recorded {len(hit)} gap{'s' if len(hit) != 1 else ''} ({n} signals) as handled")
+        if unknown:
+            print(f"no open gap with key: {', '.join(unknown)} (already handled, or see lessons --all)")
+        if args.add:
+            if add_agents_rule(args.add):
+                print(f"AGENTS.md: added under '{LESSONS_HEADING}' (uncommitted: commit it before worktree runs, which start from HEAD)")
+            else:
+                print("AGENTS.md: rule already present")
+        elif hit:
+            print("dismissed without a rule (use --add RULE when the gap is a lasting fact)")
+        return
+    if args.add:
+        raise SystemExit("--add needs --done KEY (the gap it answers)")
+    clusters = gap_clusters()
+    need = CFG["lessons"]["min_cards"]
+    rec = [c for c in clusters if len(c["cards"]) >= need]
+    single = [c for c in clusters if len(c["cards"]) < need]
+    show = clusters if args.all else rec
+    print(f"lessons: {len(rec)} recurring context gap{'s' if len(rec) != 1 else ''} (on ≥{need} cards), "
+          f"{len(single)} single-card" + ("" if args.all or not single else " (lessons --all)"))
+    for c in show[:7]:
+        kinds = {}
+        for i in c["items"]:
+            kinds[i["kind"]] = kinds.get(i["kind"], 0) + 1
+        ks = ", ".join(f"{k}×{n}" if n > 1 else k for k, n in kinds.items())
+        print(f"[{c['key']}] {len(c['cards'])} card{'s' if len(c['cards']) != 1 else ''}, {ks}"
+              + ("  ↻ back after a rule was recorded: that rule is unclear or not read" if c["again"] else ""))
+        print(f"   \"{clip(c['items'][-1]['text'], 150)}\"")
+        print("   cards: " + "; ".join(clip(x, 40) for x in c["cards"][:3]) + (f"; +{len(c['cards']) - 3}" if len(c["cards"]) > 3 else ""))
+    if len(show) > 7:
+        print(f"(+{len(show) - 7} more)")
+    if show:
+        print('next: for each lasting fact: lessons --done KEY --add "one imperative rule"; '
+              "noise: lessons --done KEY. The answer is usually in that card's ## Decisions.")
+    else:
+        print("next: nothing to record")
+
+
+# ------------------------------------------------------------------ plan (cross-session state)
+
+PLAN_MARK = "## Status (generated by delegate.py; write only above this line)"
+PLAN_HEAD = """# Delegation plan
+
+<!-- For whoever picks this up next, including a fresh Claude session. Keep goal, order and
+open decisions above the Status line. The driver rewrites everything below it after each run. -->
+
+## Goal
+
+## Order and open decisions
+
+"""
+
+
+def _card_key(p):
+    path = Path(p)
+    if not path.is_absolute():  # cards are opened relative to the cwd; fall back to the repo root
+        path = Path.cwd() / path if (Path.cwd() / path).exists() else ROOT / path
+    try:
+        return str(path.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        return str(path.resolve())
+
+
+def card_state(rec):
+    if rec is None:
+        return "not started"
+    if rec["status"] in ("queued", "running"):
+        return rec["status"]
+    res = rec.get("result") or {}
+    if rec.get("error") and not res:
+        return "executor error"
+    if res.get("status") == "blocked":
+        return "blocked"
+    if any(not c["passed"] for c in rec.get("checks") or []):
+        return "checks failing"
+    v = (rec.get("review") or {}).get("verdict")
+    if v in ("block", "changes", "error"):
+        return f"review: {v}"
+    if res.get("status") == "partial":
+        return "partial"
+    if needs_review(rec) and not v:
+        return "needs review"
+    if rec.get("branch") and not rec.get("merged"):
+        return "ready to merge"
+    return "done"
+
+
+def plan_rows():
+    latest = {}
+    for r in all_recs():
+        if r["kind"] == "run":
+            latest[_card_key(r["card"])] = r  # sorted by created: last one wins
+    paths = set(latest)
+    cdir = STATE / "cards"
+    if cdir.exists():
+        paths |= {_card_key(p) for p in cdir.rglob("*.md")}
+    rows = []
+    for k in paths:
+        f = ROOT / k if not os.path.isabs(k) else Path(k)
+        card = parse_card(f) if f.is_file() else None
+        rec = latest.get(k)
+        rows.append({"card": k, "title": (card or {}).get("title") or (rec or {}).get("title") or k,
+                     "spec": ((card or {}).get("meta") or {}).get("spec") or "", "rec": rec,
+                     "state": card_state(rec), "t": (rec or {}).get("created") or (f.stat().st_mtime if f.exists() else 0)})
+    return sorted(rows, key=lambda r: (r["spec"], r["t"]))
+
+
+def write_plan():
+    """Rewrite the generated part of .delegate/plan.md, keeping everything above PLAN_MARK."""
+    try:
+        f = STATE / "plan.md"
+        cur = f.read_text() if f.exists() else PLAN_HEAD
+        head = cur.split(PLAN_MARK)[0].rstrip("\n") + "\n\n"
+        out = [PLAN_MARK, "", f"Updated {time.strftime('%Y-%m-%d %H:%M')}.", "",
+               "| state | card | spec | last run | next |", "|---|---|---|---|---|"]
+        for r in plan_rows():
+            rec = r["rec"] or {}
+            nxt = rec.get("next") or ("run the card" if not rec else "")
+            out.append(f"| {r['state']} | {r['title']} (`{r['card']}`) | {r['spec'] or '-'} | {rec.get('id', '-')} | {nxt} |")
+        tmp = STATE / f"plan.md.{uuid.uuid4().hex[:6]}.tmp"
+        tmp.write_text(head + "\n".join(out) + "\n")
+        tmp.replace(f)
+    except (OSError, ValueError):
+        pass  # the plan is a convenience; never fail a run over it
+
+
+def cmd_plan(args):
+    ensure_state()
+    write_plan()
+    rows = plan_rows()
+    head = (STATE / "plan.md").read_text().split(PLAN_MARK)[0]
+    notes = [l for l in re.sub(r"<!--.*?-->", "", head, flags=re.S).splitlines()
+             if l.strip() and not l.startswith("# ")]
+    filled = [l for l in notes if not l.startswith("## ")]
+    print(f"plan: {len(rows)} cards  " + " | ".join(
+        f"{s} {n}" for s, n in sorted({r['state']: sum(x['state'] == r['state'] for x in rows) for r in rows}.items()))
+        + "   (.delegate/plan.md)")
+    if filled:
+        for l in notes[:8]:
+            print("  " + clip(l, 140))
+    else:
+        print("  no goal or notes yet: write them above the Status line in .delegate/plan.md")
+    open_rows = [r for r in rows if args.all or r["state"] != "done"]
+    spec = None
+    for r in open_rows[:12]:
+        if r["spec"] != spec:
+            spec = r["spec"]
+            print(f"spec {spec}" if spec else "no spec")
+        rec = r["rec"] or {}
+        print(f"  {r['state']:<16} {clip(r['title'], 50)}  " + (f"run {rec['id']} → {clip(rec.get('next'), 50)}" if rec else r["card"]))
+    if len(open_rows) > 12:
+        print(f"  (+{len(open_rows) - 12} more in .delegate/plan.md)")
+    done = sum(r["state"] == "done" for r in rows)
+    if done and not args.all:
+        print(f"done: {done} (plan --all)")
 
 
 def cmd_doctor(args):
@@ -918,6 +1350,18 @@ def cmd_doctor(args):
                 m = sh([ec["bin"], "models"], timeout=60)
                 for l in [l for l in (m.stdout or m.stderr).splitlines() if l.strip()][:25]:
                     print("     " + l)
+    rules, idx = knowledge(ROOT)
+    if "AGENTS.md" in rules:
+        print(f"✓ rules: {', '.join(rules)} (passed to every run, probe and review)")
+    elif rules:
+        print(f"⚠ rules: only {', '.join(rules)}. Codex reads AGENTS.md natively: `ln -s CLAUDE.md AGENTS.md`")
+    else:
+        print("✗ rules: no AGENTS.md: executors and reviewers get no repo rules (lessons --add creates one)")
+    print(f"✓ knowledge: {', '.join(idx)}" if idx else
+          f"– knowledge: none of {CFG.get('knowledge_files')} found (set knowledge_files in config to point executors at your docs)")
+    gaps = recurring_gaps()
+    if gaps:
+        print(f"⚠ lessons: {len(gaps)} recurring context gap{'s' if len(gaps) > 1 else ''} not yet recorded (lessons)")
     cfgs = [str(p) for p in (Path.home() / ".config/delegate/config.json", STATE / "config.json") if p.exists()]
     print("config: " + (", ".join(cfgs) if cfgs else f"built-in defaults (override: {SKILL_DIR / 'config.example.json'})"))
 
@@ -987,6 +1431,14 @@ def main():
         p.add_argument("id")
         p.set_defaults(fn=fn)
     sp.add_parser("ledger").set_defaults(fn=cmd_ledger)
+    p = sp.add_parser("lessons")
+    p.add_argument("--all", action="store_true", help="include single-card gaps")
+    p.add_argument("--done", nargs="+", metavar="KEY", help="mark gaps handled (key prefix is enough)")
+    p.add_argument("--add", metavar="RULE", help="with --done: append this rule to AGENTS.md")
+    p.set_defaults(fn=cmd_lessons)
+    p = sp.add_parser("plan")
+    p.add_argument("--all", action="store_true", help="also list done cards")
+    p.set_defaults(fn=cmd_plan)
     p = sp.add_parser("doctor")
     p.add_argument("--models", action="store_true", help="also list agy model slugs")
     p.set_defaults(fn=cmd_doctor)
